@@ -156,8 +156,8 @@ class _HydrationParser(HTMLParser):
                 self.values.append(json.loads(json.loads(m.group(1))))
 
 
-def _check_vtt(url: str, timeout: float):
-    res = _fetch(url, MAX_VTT_BYTES, timeout=timeout)
+def _check_vtt(url: str, timeout: float, extra_headers=None):
+    res = _fetch(url, MAX_VTT_BYTES, timeout=timeout, extra_headers=extra_headers)
     if res["status"] != 200:
         return {"status": res["status"], "elapsed_ms": res["elapsed_ms"], "valid_tr_vtt": False}
     text = res["body"].decode("utf-8-sig", errors="replace")
@@ -176,13 +176,20 @@ def _check_vtt(url: str, timeout: float):
 def _run_target(spec: dict, timeout: float):
     url = spec.get("url", "")
     kind = spec.get("kind", "http")
+    extra_headers = {}
+    if isinstance(spec.get("referer"), str) and spec["referer"].startswith("https://"):
+        extra_headers["Referer"] = spec["referer"]
     try:
+        if kind == "vtt":
+            return {"url": url, "kind": kind, **_check_vtt(url, timeout, extra_headers=extra_headers or None)}
+
         if kind == "range":
+            hdrs = {"Range": f"bytes=0-{MAX_RANGE_BYTES - 1}", **extra_headers}
             res = _fetch(
                 url,
                 MAX_RANGE_BYTES,
                 timeout=timeout,
-                extra_headers={"Range": f"bytes=0-{MAX_RANGE_BYTES - 1}"},
+                extra_headers=hdrs,
             )
             has_ftyp = b"ftyp" in res["body"][:64]
             return {
