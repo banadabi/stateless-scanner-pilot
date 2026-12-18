@@ -39,6 +39,9 @@ MAX_SITEMAP_BYTES = 4 * 1024 * 1024
 MAX_DETAIL_BYTES = 512 * 1024
 MAX_VTT_BYTES = 256 * 1024
 MAX_RANGE_BYTES = 65536
+MAX_FETCH_BYTES = 4 * 1024 * 1024
+ALLOWED_FETCH_REQ_HEADERS = {"accept", "accept-language", "referer", "user-agent"}
+PASSTHROUGH_RESP_HEADERS = ("content-type", "location", "retry-after", "cache-control", "etag", "last-modified")
 START_TS = time.time()
 
 TURKISH_RE = re.compile(
@@ -346,6 +349,67 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not_found"})
 
     def do_POST(self):
+        if self.path == "/v1/fetch":
+            if not self._authorized():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 16384:
+                    self._send_json(400, {"error": "invalid_content_length"})
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                self._send_json(400, {"error": "invalid_json"})
+                return
+            url = payload.get("url")
+            try:
+                _check_url(url)
+            except Exception as exc:
+                self._send_json(403, {"error": str(exc)})
+                return
+            timeout = min(max(float(payload.get("timeout", 12.0)), 2.0), 20.0)
+            req_headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+            raw_hdrs = payload.get("headers")
+            if isinstance(raw_hdrs, dict):
+                for k, v in raw_hdrs.items():
+                    if isinstance(k, str) and isinstance(v, str) and k.lower() in ALLOWED_FETCH_REQ_HEADERS and len(v) <= 512:
+                        req_headers[k] = v
+            t0 = time.monotonic()
+            req = urllib.request.Request(url, headers=req_headers, method="GET")
+            try:
+                with _OPENER.open(req, timeout=timeout) as resp:
+                    raw = resp.read(MAX_FETCH_BYTES + 1)
+                    if len(raw) > MAX_FETCH_BYTES:
+                        self._send_json(502, {"error": "response_too_large"})
+                        return
+                    status = resp.status
+                    resp_hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            except urllib.error.HTTPError as err:
+                status = err.code
+                resp_hdrs = {k.lower(): v for k, v in err.headers.items()}
+                raw = err.read(min(MAX_FETCH_BYTES, 65536)) if err.fp else b""
+            except Exception as exc:
+                self._send_json(502, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            self.send_response(200)
+            self.send_header("X-Remote-Status", str(status))
+            self.send_header("X-Remote-Elapsed-Ms", str(elapsed_ms))
+            self.send_header("X-Remote-Provider", "render")
+            for h in PASSTHROUGH_RESP_HEADERS:
+                if h in resp_hdrs:
+                    if h == "content-type":
+                        self.send_header("Content-Type", resp_hdrs[h])
+                    else:
+                        self.send_header(f"X-Upstream-{h.title()}", resp_hdrs[h])
+            if "content-type" not in resp_hdrs:
+                self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
         if self.path != "/v1/probe":
             self._send_json(404, {"error": "not_found"})
             return
