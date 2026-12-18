@@ -71,7 +71,7 @@ def _check_url(url: str) -> str:
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("https_required")
     host = parsed.hostname.lower()
-    if ALLOWED_HOSTS and host not in ALLOWED_HOSTS:
+    if not ALLOWED_HOSTS or host not in ALLOWED_HOSTS:
         raise ValueError(f"host_not_allowed:{host}")
     try:
         ip = ipaddress.ip_address(host)
